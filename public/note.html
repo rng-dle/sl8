@@ -95,6 +95,10 @@
     resize: none; overflow: hidden; outline: none; user-select: text; -webkit-user-select: text;
   }
   .tb:focus-within textarea { resize: horizontal; }
+  .tb-mirror { display: none; position: absolute; inset: 0; padding: 4px 6px; border: 1px solid transparent; border-radius: 6px; overflow: hidden; pointer-events: none;
+    color: var(--c); font: 400 var(--fs)/1.35 var(--font-ui); white-space: pre-wrap; overflow-wrap: break-word; }
+  .tb.rich .tb-mirror { display: block; }
+  .tb.rich textarea { color: transparent; caret-color: var(--c); }
   body.tool-text .tb textarea:hover { border-color: var(--line); }
   .tb:focus-within textarea { border-color: var(--accent); background: color-mix(in srgb, var(--surface) 85%, transparent); }
   .tb-bar { position: absolute; bottom: 100%; right: 0; display: none; gap: 4px; padding-bottom: 4px; }
