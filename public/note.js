@@ -60,6 +60,38 @@ let recentColors = (store.get('sl8:recentColors') || []).filter((c) => HEX.test(
 const saveTools = () => store.set('sl8:tools', { type: tool.type, color: tool.color, width: tool.width });
 const colorOf = (c) => palette[c] || (HEX.test(c) ? c : palette.ink);
 const cssColor = (c) => (HEX.test(c) ? c : `var(--ink-${COLORS.includes(c) ? c : 'ink'})`);
+// Per-selection text colour (same code as src/runs.js; test/runs-test.mjs keeps them identical)
+// runs:begin
+// Paint [a, b) with colour c (c === base erases). Returns the new runs, or undefined when none are left.
+function paintRuns(runs, a, b, c, base) {
+  const out = [];
+  for (const [x, y, k] of runs || []) {
+    if (y <= a || x >= b) out.push([x, y, k]);
+    else { if (x < a) out.push([x, a, k]); if (y > b) out.push([b, y, k]); }
+  }
+  if (c !== base) out.push([a, b, c]);
+  out.sort((u, v) => u[0] - v[0]);
+  const merged = [];
+  for (const r of out) { const l = merged[merged.length - 1]; if (l && l[1] === r[0] && l[2] === r[2]) l[1] = r[1]; else merged.push([...r]); }
+  return merged.length ? merged : undefined;
+}
+// Keep runs attached to the same words when the text changes from `from` to `to`. Typing inside or at the end of a run extends it.
+function shiftRuns(runs, from, to) {
+  if (!runs?.length || from === to) return runs;
+  const m = Math.min(from.length, to.length);
+  let p = 0; while (p < m && from[p] === to[p]) p++;
+  let s = 0; while (s < m - p && from[from.length - 1 - s] === to[to.length - 1 - s]) s++;
+  const q = from.length - s, d = to.length - from.length; // old [p, q) became new [p, q + d)
+  const out = [];
+  for (const [a, b, c] of runs) {
+    const grow = p === q ? a < p && p <= b : a <= p && q <= b;
+    const x = grow || a <= p ? a : a >= q ? a + d : q + d;
+    const y = grow ? b + d : b <= p ? b : b >= q ? b + d : p;
+    if (x < y) out.push([x, y, c]);
+  }
+  return out.length ? out : undefined;
+}
+// runs:end
 const items = new Map(); // id -> item
 const selection = new Set(); // ids of selected items
 let sorted = null; // items ordered by creation time, rebuilt on demand
@@ -754,12 +786,32 @@ function renderText(it) {
   el.style.setProperty('--c', cssColor(it.c));
   const ta = el.querySelector('textarea');
   if (ta.value !== it.text && document.activeElement !== ta) ta.value = it.text;
+  paintMirror(el, it);
   autosize(ta);
+}
+// Coloured words: the textarea stays the editor, a see-through copy of its text sits on top and draws the colour runs.
+function paintMirror(el, it) {
+  const runs = it.runs?.length ? it.runs : null, mirror = el.querySelector('.tb-mirror');
+  el.classList.toggle('rich', !!runs);
+  if (!runs) { if (mirror.firstChild) mirror.replaceChildren(); return; }
+  const text = it.text || '', parts = [];
+  let at = 0;
+  const add = (a, b, c) => {
+    if (b <= a) return;
+    const span = document.createElement('span');
+    span.textContent = text.slice(a, b);
+    if (c) span.style.color = cssColor(c);
+    parts.push(span);
+  };
+  for (const [a, b, c] of runs) { const x = Math.max(a, at), y = Math.min(b, text.length); if (y <= x) continue; add(at, x); add(x, y, c); at = y; }
+  add(at, text.length);
+  parts.push(document.createTextNode('\u200b'));
+  mirror.replaceChildren(...parts);
 }
 function makeTextEl(id) {
   const el = document.createElement('div');
   el.className = 'tb';
-  el.innerHTML = '<div class="tb-bar"><button type="button" class="tb-move" aria-label="Drag to move">Move</button><button type="button" class="tb-list" aria-label="Make a checklist">☐ List</button><button type="button" class="tb-del" aria-label="Delete text box">Delete</button></div><textarea rows="1" aria-label="Text"></textarea>';
+  el.innerHTML = '<div class="tb-bar"><button type="button" class="tb-move" aria-label="Drag to move">Move</button><button type="button" class="tb-list" aria-label="Make a checklist">☐ List</button><button type="button" class="tb-del" aria-label="Delete text box">Delete</button></div><textarea rows="1" aria-label="Text"></textarea><div class="tb-mirror" aria-hidden="true"></div>';
   const ta = el.querySelector('textarea');
   let before = null; // the item as it was when editing started; null for a brand-new box
 
@@ -769,7 +821,7 @@ function makeTextEl(id) {
   ta.addEventListener('input', () => {
     const cur = items.get(id);
     if (!cur) return;
-    apply(id, { ...cur, text: ta.value });
+    apply(id, { ...cur, text: ta.value, runs: shiftRuns(cur.runs, cur.text, ta.value) });
     el._sent = true;
     autosize(ta);
   });
@@ -781,7 +833,7 @@ function makeTextEl(id) {
       const arrows = connsOf(new Set([id]));
       if (before) commit([{ id, before, after: null }, ...arrows.map((c) => ({ id: c.id, before: c, after: null }))]);
       else { apply(id, null, !!el._sent); for (const c of arrows) apply(c.id, null); }
-    } else if (!before || before.text !== cur.text) {
+    } else if (!before || before.text !== cur.text || before.c !== cur.c || JSON.stringify(before.runs) !== JSON.stringify(cur.runs)) {
       undoStack.push([{ id, before, after: cur }]);
       redoStack = [];
       updateUndo();
@@ -1533,13 +1585,43 @@ function setTool(name) {
   for (const b of document.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
   renderOptions();
 }
+// Colours while typing: with the cursor in a text box the colour options show whatever tool is picked, and they colour the selected words.
+const typingInBox = () => !!document.activeElement?.matches?.('.tb textarea') || !!dockSel;
+const colorSlot = () => (['pen', 'hl', 'text'].includes(tool.name) ? tool.name : 'text');
+let dockSel = null; // the text box and selection that were live when a colour control was pressed
+function pickColor(c) {
+  const slot = colorSlot();
+  tool.color[slot] = c; saveTools();
+  if (slot === 'text') colorWords(c);
+  renderOptions();
+}
+function colorWords(c) {
+  const s = dockSel;
+  const id = s?.ta.isConnected && [...textEls].find(([, el]) => el.contains(s.ta))?.[0], cur = id && items.get(id);
+  if (!cur) return;
+  const len = cur.text.length, a = Math.min(s.a, len), b = Math.min(s.b, len);
+  const next = a === b ? { ...cur, c, runs: undefined } : { ...cur, runs: paintRuns(cur.runs, a, b, c, cur.c) }; // a bare cursor recolours the whole box
+  if (next.c === cur.c && JSON.stringify(next.runs) === JSON.stringify(cur.runs)) return;
+  if (document.activeElement === s.ta) apply(id, next); // its blur records the undo step
+  else commit([{ id, before: cur, after: next }]);
+}
+addEventListener('pointerdown', (e) => {
+  if (!e.target.closest?.('.dock, #color-menu')) { if (dockSel) { dockSel = null; renderOptions(); } return; }
+  const ta = document.activeElement;
+  if (ta?.matches?.('.tb textarea')) dockSel = { ta, a: ta.selectionStart, b: ta.selectionEnd };
+  if (e.target.closest?.('.swatch, #fab') && dockSel) e.preventDefault(); // keep the cursor and selection in the box
+}, true);
+addEventListener('focusin', (e) => { if (e.target.matches?.('.tb textarea')) renderOptions(); });
+addEventListener('focusout', (e) => { if (e.target.matches?.('.tb textarea') && !dockSel) setTimeout(renderOptions, 0); });
 function renderOptions() {
-  const t = tool.name, opts = $('#options');
+  const editing = !['pen', 'hl', 'text'].includes(tool.name) && typingInBox();
+  const t = editing ? 'text' : tool.name, opts = $('#options');
   const touchScreen = matchMedia('(any-pointer: coarse)').matches;
   const styled = t === 'pen' || t === 'hl' || t === 'text';
   const show = (id, on) => ($(id).hidden = !on);
   show('#types', t === 'pen'); show('#sep-types', t === 'pen');
-  for (const id of ['#swatches', '#custom-wrap', '#color-type', '#sep-width', '#width']) show(id, styled);
+  for (const id of ['#swatches', '#custom-wrap', '#color-type']) show(id, styled);
+  for (const id of ['#sep-width', '#width']) show(id, styled && !editing);
   const sound = t === 'pen' || t === 'hl' || t === 'eraser', finger = touchScreen && sound; // finger drawing only matters for drawing tools
   show('#sound', sound); show('#finger', finger); show('#sep-toggles', styled && (sound || finger));
   opts.hidden = !styled && !sound && !finger;
@@ -1566,7 +1648,7 @@ function renderOptions() {
     b.setAttribute('aria-label', HEX.test(c) ? `Colour ${c}` : c === 'ink' ? 'Default ink' : c);
     b.setAttribute('aria-pressed', String(tool.color[t] === c));
     b.innerHTML = `<span style="--c: ${cssColor(c)}"></span>`;
-    b.onclick = () => { tool.color[t] = c; saveTools(); renderOptions(); };
+    b.onclick = () => pickColor(c);
     return b;
   }));
   const current = colorOf(tool.color[t]);
@@ -1577,8 +1659,9 @@ function renderOptions() {
   ringSync();
 }
 // any colour: the native picker gives RGB, HSL and hex on every platform
-$('#custom-color').addEventListener('input', (e) => { tool.color[tool.name] = e.target.value; saveTools(); });
+$('#custom-color').addEventListener('input', (e) => { tool.color[colorSlot()] = e.target.value; saveTools(); });
 $('#custom-color').addEventListener('change', (e) => {
+  pickColor(e.target.value);
   recentColors = [e.target.value, ...recentColors.filter((c) => c !== e.target.value)].slice(0, 4);
   store.set('sl8:recentColors', recentColors);
   renderOptions();
@@ -1617,14 +1700,13 @@ $('#color-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const c = parseColor($('#color-text').value);
   if (!c) return toast('Try a colour like #d9661b, rgb(217, 102, 27) or hsl(24, 78%, 48%).');
-  tool.color[tool.name] = c; saveTools();
   recentColors = [c, ...recentColors.filter((x) => x !== c)].slice(0, 4);
   store.set('sl8:recentColors', recentColors);
   $('#color-menu').hidden = true;
-  renderOptions();
+  pickColor(c);
 });
 addEventListener('pointerdown', (e) => { if (!$('#color-menu').hidden && !e.target.closest?.('#color-menu, #color-type')) $('#color-menu').hidden = true; }, true);
-$('#width').addEventListener('input', (e) => { tool.width[tool.name] = Number(e.target.value); saveTools(); });
+$('#width').addEventListener('input', (e) => { tool.width[colorSlot()] = Number(e.target.value); saveTools(); });
 $('#sound').onclick = () => {
   scribble.on = !scribble.on;
   renderOptions();
@@ -1737,7 +1819,7 @@ function ringSwatches(n) {
     b.setAttribute('aria-label', `Colour ${c}`);
     b.setAttribute('aria-pressed', String(tool.color[t] === c));
     b.innerHTML = `<span style="--c: ${c}"></span>`;
-    b.onclick = () => { tool.color[tool.name] = c; saveTools(); renderOptions(); };
+    b.onclick = () => pickColor(c);
     box.append(b);
   }
 }

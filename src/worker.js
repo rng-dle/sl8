@@ -144,7 +144,11 @@ function searchQuery(q) {
 const isId = (v) => typeof v === 'string' && ID.test(v);
 function validItem(it) {
   if (!it || typeof it !== 'object' || !isId(it.id) || !Number.isFinite(it.t)) return false;
-  if (it.kind === 'stroke' || it.kind === 'text') return true;
+  if (it.kind === 'stroke') return true;
+  if (it.kind === 'text') { // runs: colour ranges inside the text (see src/runs.js)
+    return it.runs === undefined || (Array.isArray(it.runs) && it.runs.length <= 500
+      && it.runs.every((r) => Array.isArray(r) && r.length === 3 && Number.isInteger(r[0]) && Number.isInteger(r[1]) && r[0] >= 0 && r[1] > r[0] && typeof r[2] === 'string' && r[2].length <= 24));
+  }
   if (it.kind === 'conn') return isId(it.a) && isId(it.b); // arrow from item a to item b
   if (it.kind === 'portal') return isId(it.target); // card that opens another canvas
   if (it.kind === 'embed') return !!EMBEDS[it.service || 'spotify']?.valid.test(it.ref) && [it.x, it.y, it.w, it.h].every(Number.isFinite) && it.w > 0 && it.h > 0; // a player from the embeds list

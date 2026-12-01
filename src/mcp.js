@@ -2,6 +2,7 @@
 // canvases, typed notes, portals, recordings and transcripts ("canvas:write"), and, as a separate approval, edit, move, rename and delete ("canvas:edit"). Built on Cloudflare's workers-oauth-provider (OAuth 2.1, MIT) and agents' createMcpHandler (stateless).
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { McpServer } from '@modelcontextprotocol/server';
+import { shiftRuns } from './runs.js';
 import { createMcpHandler } from 'agents/mcp/server';
 import { z } from 'zod';
 import { currentUser, saveOps, saved, sniffVideo, sniffAudio, fileKey, MAX_FILES } from './worker.js';
@@ -170,6 +171,7 @@ function buildServer(env, ctx, { userId, scopes = [], agent }) {
     if (text === undefined && x === undefined && y === undefined) return err('Nothing to change.');
     if (text !== undefined && it.kind !== 'text') return err('Only typed notes have text. Use set_voice_transcript for voice notes.');
     const next = { ...it, ...(text !== undefined && { text }), ...(x !== undefined && { x }), ...(y !== undefined && { y }) };
+    if (text !== undefined && it.runs) { const runs = shiftRuns(it.runs, it.text || '', text); if (runs) next.runs = runs; else delete next.runs; } // colours stay on their words
     const ops = [{ put: next }];
     if (x !== undefined || y !== undefined) Object.assign(next, await place(canvas_id, next, it.id)); // a move never lands on top of something else
     else {
