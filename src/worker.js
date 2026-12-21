@@ -8,6 +8,8 @@ import { DEMO } from './demo.js';
 const OLD_HOSTS = new Set(['sl8.nastaliq.co']); // still served; reset links from it point at thinksl8.com
 const SESSION_DAYS = 30;
 // Guest demo: a throwaway account seeded from src/demo.js, purged after GUEST_HOURS. Capped so it can't be farmed.
+// Email isn't set up yet, so sharing doesn't require a verified address. Set true once mail works.
+const REQUIRE_VERIFIED = false;
 const GUEST_HOURS = 24, GUEST_MAX = 1500, GUEST_NOTES = 12, GUEST_ITEMS = 1500;
 // [x, y, width, font size, colour, text] for the optional sample canvas created during setup
 const SAMPLE = [
@@ -237,7 +239,7 @@ async function marketList(req, env) {
 }
 
 async function marketPublish(env, user, body) {
-  if (!user.verified) return json({ error: `Verify your email first: open the link we sent to ${user.email}.`, kind: 'verify' }, 403);
+  if (REQUIRE_VERIFIED && !user.verified) return json({ error: `Verify your email first: open the link we sent to ${user.email}.`, kind: 'verify' }, 403);
   const name = String(body.name ?? '').trim().slice(0, 60), description = String(body.description ?? '').trim().slice(0, 160);
   if (!name) return fail(400, 'Give the template a name.');
   let items, style;
@@ -918,7 +920,7 @@ async function api(req, env, ctx, url) {
         return json({ shares: results.map((s) => ({ ...s, follow: !!s.follow && s.area === '*', area: s.area === '*' ? '*' : JSON.parse(s.area) })) });
       }
       if (!token && method === 'POST') {
-        if (!user.verified) return json({ error: `Verify your email first: open the link we sent to ${user.email}.`, kind: 'verify' }, 403);
+        if (REQUIRE_VERIFIED && !user.verified) return json({ error: `Verify your email first: open the link we sent to ${user.email}.`, kind: 'verify' }, 403);
         const area = cleanArea(body.area);
         if (!area) return fail(400, `Choose the whole canvas or between 1 and ${MAX_AREA} squares.`);
         if (body.mode !== 'read' && body.mode !== 'write') return fail(400, 'Choose view or edit.');
